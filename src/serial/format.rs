@@ -65,6 +65,9 @@ pub fn newline_bytes(s: &str) -> &'static [u8] {
 }
 
 /// 生成 `[HH:MM:SS.mmm] ` 形式的时间戳前缀。
+///
+/// 使用本地时区（`chrono::Local`）并保留毫秒，便于对照硬件日志；
+/// 末尾带一个空格，调用方直接拼接正文即可。
 pub fn timestamp_prefix() -> String {
     let now = chrono::Local::now();
     format!("[{}] ", now.format("%H:%M:%S%.3f"))

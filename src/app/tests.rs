@@ -1,10 +1,17 @@
+//! `app` 模块的单元测试：发送编码、接收计数、重连队列、RX 裁剪与设置持久化。
+//!
+//! 这些测试直接操作私有状态（`AppState`、`RxBuffer` 等），不依赖 Slint
+//! 窗口或真实串口，因此可以在 CI 中快速运行。
+
 use super::*;
 use std::time::Instant;
 
+/// 构造发送请求的简写，避免每个用例重复传四个参数。
 fn request(text: &str, hex: bool, encoding: Encoding, newline: &str) -> SendRequest {
     SendRequest::new(text, hex, encoding, newline)
 }
 
+/// 文本发送：换行字节在编码之后追加，日志仍显示原始输入。
 #[test]
 fn text_send_appends_newline_bytes() {
     let req = request("AT", false, Encoding::Utf8, "\\r\\n");
@@ -13,6 +20,7 @@ fn text_send_appends_newline_bytes() {
     assert_eq!(req.display(b"AT\r\n"), "AT");
 }
 
+/// HEX 发送：先解析十六进制，再追加换行字节；日志显示含换行的完整字节。
 #[test]
 fn hex_send_parses_then_appends_newline() {
     let req = request("48 69", true, Encoding::Utf8, "\\n");
@@ -21,6 +29,7 @@ fn hex_send_parses_then_appends_newline() {
     assert_eq!(req.display(&data), "48 69 0A");
 }
 
+/// GBK 发送：真正输出 GBK 双字节，日志回显原文而非重新解码后的乱码。
 #[test]
 fn gbk_text_send_uses_real_gbk_bytes() {
     let req = request("你好", false, Encoding::Gbk, "NONE");
@@ -29,6 +38,7 @@ fn gbk_text_send_uses_real_gbk_bytes() {
     assert_eq!(req.display(&[0xC4, 0xE3, 0xBA, 0xC3]), "你好");
 }
 
+/// 错误路径：ASCII 无法表示的字符、奇数长度 HEX 都应返回错误而不是 panic。
 #[test]
 fn ascii_and_invalid_hex_report_errors() {
     assert!(
@@ -43,6 +53,7 @@ fn ascii_and_invalid_hex_report_errors() {
     );
 }
 
+/// 接收计数、HEX 批次间空格，以及断开时丢弃未确认发送项的完整流程。
 #[test]
 fn receive_counters_and_reconnect_queue_are_consistent() {
     let mut st = AppState::new();
@@ -63,6 +74,7 @@ fn receive_counters_and_reconnect_queue_are_consistent() {
     assert!(st.pending_tx.is_empty());
 }
 
+/// 时间戳不能「吃掉」行首箭头：`← ` 必须紧跟时间戳之后出现。
 #[test]
 fn timestamp_does_not_consume_line_start_arrow() {
     let mut st = AppState::new();
@@ -74,6 +86,7 @@ fn timestamp_does_not_consume_line_start_arrow() {
     );
 }
 
+/// RX 裁剪：触顶后一次性回收到松弛区间，避免每次追加都搬移 5 MiB。
 #[test]
 fn rx_buffer_trims_in_amortized_chunks() {
     let mut buf = RxBuffer::new();
@@ -92,6 +105,7 @@ fn rx_buffer_trims_in_amortized_chunks() {
     assert_eq!(buf.text.len(), after_trim + 1);
 }
 
+/// 设置默认值必须与 Slint 初始值一致：中文 + citrus-dark。
 #[test]
 fn settings_default_to_chinese_and_citrus_dark() {
     let settings = AppSettings::default();
@@ -99,6 +113,7 @@ fn settings_default_to_chinese_and_citrus_dark() {
     assert_eq!(settings.theme_id, "citrus-dark");
 }
 
+/// 序列化后再解析应还原同一组设置（写入格式与读取逻辑一致）。
 #[test]
 fn settings_serialization_round_trip() {
     let settings = AppSettings {
@@ -111,6 +126,7 @@ fn settings_serialization_round_trip() {
     assert_eq!(parse_settings(&text), settings);
 }
 
+/// 非法语言 / 未知主题静默回退默认值，不报错。
 #[test]
 fn invalid_settings_fall_back_to_defaults() {
     let settings = parse_settings("lang = \"fr\"\ntheme-id = \"unknown\"\n");
@@ -118,6 +134,7 @@ fn invalid_settings_fall_back_to_defaults() {
     assert_eq!(settings.theme_id, "citrus-dark");
 }
 
+/// 后端日志文案随语言切换，且前缀格式符合约定。
 #[test]
 fn backend_text_matches_selected_language() {
     let zh = backend_text("zh");
@@ -131,6 +148,7 @@ fn backend_text_matches_selected_language() {
     assert_eq!(en.error_prefix, "[Error] ");
 }
 
+/// `SerialError::localized` 的中英文分支都返回预期文本。
 #[test]
 fn serial_errors_localize_to_selected_language() {
     let error = SerialError::InvalidHex("zz".to_string());
@@ -143,6 +161,9 @@ fn serial_errors_localize_to_selected_language() {
     );
 }
 
+/// 打印一组耗时样本的 p50/p95/p99/max 与吞吐量，供性能基线对照。
+///
+/// 吞吐量按 `bytes / 总耗时` 计算，仅作本机观测值，不设跨机器阈值。
 fn print_duration_stats(label: &str, mut samples: Vec<Duration>, bytes: usize) {
     assert!(!samples.is_empty());
     samples.sort();

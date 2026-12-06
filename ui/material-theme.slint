@@ -1,19 +1,42 @@
 // ============================================================================
-// CitrusPort Material 3 theme tokens
+// CitrusPort Material 3 主题令牌（design tokens）
 //
-// `theme-id` selects one of:
-//   citrus-dark | citrus-light | catppuccin-mocha
-// All UI colors should come from these semantic tokens.
+// 作用：
+//   集中定义整个应用的语义化颜色。所有 `ui/*.slint` 组件只能引用这里的
+//   令牌（例如 MaterialTheme.primary），不允许硬编码具体色值；这样新增或
+//   调整主题时只需修改本文件，所有界面自动保持一致。
+//
+// `theme-id` 支持三种取值：
+//   "citrus-dark"      —— 橘子暖橙 · 深色（默认）
+//   "citrus-light"     —— 橘子暖橙 · 浅色
+//   "catppuccin-mocha" —— Catppuccin Mocha 暗色
+//
+// 每个颜色属性都写成「三段三元表达式」：
+//   theme-id == 某主题 ? 该主题色值 : ...
+// 最后一个分支即 citrus-dark 的默认值，因此任何非法 theme-id 都会安全地
+// 回退到深色主题（与 Rust 端配置回退策略一致）。
+//
+// 扩展方式：
+//   新增主题时，为每个令牌补一个分支（放在默认分支之前），然后在
+//   i18n.slint 与设置页中加入对应的选项即可。
 // ============================================================================
 
 export global MaterialTheme {
+    // 当前主题 id，由 MainWindow 的 `theme_id` 同步写入。
     in-out property <string> theme-id: "citrus-dark";
 
+    // 由主题 id 推导出的明暗标记：除 citrus-light 外都按暗色处理，
+    // 供需要区分明暗（图标、阴影、预览等）的组件使用。
     out property <bool> is_dark: theme-id != "citrus-light";
 
     // ------------------------------------------------------------------------
     // Primary / secondary
     // ------------------------------------------------------------------------
+    // primary               —— 主强调色：主按钮、选中态、焦点边框。
+    // on_primary            —— 绘制在 primary 之上的文字/图标颜色。
+    // primary_container     —— 主色的低饱和容器色：导航选中胶囊、悬停底色。
+    // on_primary_container  —— 绘制在 primary_container 之上的前景色。
+    // secondary 系列         —— 次级强调色，用于次要按钮与辅助信息。
     out property <color> primary: theme-id == "citrus-light" ? #9C4400
         : theme-id == "catppuccin-mocha" ? #FAB387
         : #FFB784;
@@ -43,6 +66,12 @@ export global MaterialTheme {
     // ------------------------------------------------------------------------
     // Surfaces
     // ------------------------------------------------------------------------
+    // surface              —— 页面最底层背景色。
+    // on_surface           —— 常规正文/标题颜色。
+    // on_surface_variant   —— 次要文字颜色（说明文字、字段标签）。
+    // surface_container_lowest … highest —— 由深到浅（浅色主题下由浅到深）的
+    //                        层叠容器色，数值越大层级越高；用于卡片、输入框、
+    //                        悬停/按下态等需要与背景区分的地方。
     out property <color> surface: theme-id == "citrus-light" ? #FFF8F5
         : theme-id == "catppuccin-mocha" ? #1E1E2E
         : #18120F;
@@ -72,6 +101,10 @@ export global MaterialTheme {
     // ------------------------------------------------------------------------
     // Outline and status
     // ------------------------------------------------------------------------
+    // outline          —— 控件边框、未连接指示灯等中性描边色。
+    // outline_variant  —— 更弱的分隔线 / 卡片描边色。
+    // error 系列        —— 错误语义配色：危险按钮（destructive）、错误提示。
+    // success          —— 正向状态色，例如「已连接」指示灯与状态文字。
     out property <color> outline: theme-id == "citrus-light" ? #85736A
         : theme-id == "catppuccin-mocha" ? #7F849C
         : #A08C7F;
@@ -98,6 +131,9 @@ export global MaterialTheme {
     // ------------------------------------------------------------------------
     // Compatibility aliases used by existing widgets
     // ------------------------------------------------------------------------
+    // 兼容别名：早期组件使用 background / text_primary 等命名，
+    // 这里统一映射到 Material 3 语义令牌，避免批量改写历史代码。
+    // 新代码请优先使用上方的标准令牌。
     out property <color> background: surface;
     out property <color> on_background: on_surface;
     out property <color> text_primary: on_surface;
@@ -111,6 +147,12 @@ export global MaterialTheme {
     // ------------------------------------------------------------------------
     // Controls
     // ------------------------------------------------------------------------
+    // 输入类控件（按钮、下拉框、文本框）的三种交互底色与两种边框色：
+    //   control_background          —— 默认底色
+    //   control_background_hover    —— 悬停底色
+    //   control_background_pressed  —— 按下底色
+    //   control_border              —— 默认边框
+    //   control_border_focus        —— 聚焦 / 悬停时的高亮边框
     out property <color> control_background: theme-id == "citrus-light" ? #FFFAF7
         : theme-id == "catppuccin-mocha" ? #313244
         : #201813;
@@ -126,6 +168,11 @@ export global MaterialTheme {
     // ------------------------------------------------------------------------
     // Serial terminal
     // ------------------------------------------------------------------------
+    // 串口收发区域专用配色：
+    //   terminal_bg     —— 接收区背景
+    //   rx_text         —— 接收文本颜色
+    //   tx_text         —— 发送侧强调色（与 primary 呼应）
+    //   timestamp_text  —— 时间戳等弱化信息的颜色
     out property <color> terminal_bg: theme-id == "citrus-light" ? #FCF4EF
         : theme-id == "catppuccin-mocha" ? #11111B
         : #130E0B;
@@ -142,6 +189,8 @@ export global MaterialTheme {
     // ------------------------------------------------------------------------
     // Palette preview dots for the settings page
     // ------------------------------------------------------------------------
+    // 设置页主题选择卡片上的预览圆点颜色，每个主题取一个代表色。
+    // 注意：这里固定为常量，不随 theme-id 变化。
     out property <color> palette_preview_citrus_dark: #FFB784;
     out property <color> palette_preview_citrus_light: #9C4400;
     out property <color> palette_preview_catppuccin_mocha: #FAB387;

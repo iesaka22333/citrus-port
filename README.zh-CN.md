@@ -83,7 +83,7 @@ cargo test --locked --offline --test pty_regression
 ## 已知不足
 
 - 校验位目前仅支持 `None`、`Even` 和 `Odd`（底层 `serialport` crate 暂不支持 Mark / Space）。
-- 停止位目前仅支持 `1` 和 `2`（界面选 1.5 会在连接前被拦截拒绝）。
+- 停止位目前仅支持 `1` 和 `2`。
 - 遇到 bug 或有好想法欢迎提 issue，开发架构和实现记录可以看 [AGENTS.md](AGENTS.md)。
 
 ## 许可证

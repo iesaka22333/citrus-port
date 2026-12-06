@@ -83,7 +83,7 @@ Test reports are saved in English to `test-results.txt` when using `build.sh --t
 ## Known Limitations
 
 - Parity only supports `None`, `Even`, and `Odd` (the underlying `serialport` crate does not support Mark / Space).
-- Stop bits only support `1` and `2` (1.5 is rejected before opening).
+- Stop bits only support `1` and `2`.
 - If you find bugs or have ideas, feel free to open an issue or check [AGENTS.md](AGENTS.md) for internal architecture notes.
 
 ## License

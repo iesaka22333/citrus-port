@@ -2,9 +2,16 @@
 // App：串口后端与 Slint UI 之间的桥接层
 //
 // 职责：
-// - 注册 UI 回调（toggle / send / clear / save）。
+// - 加载/保存 UI 设置（语言、主题）并同步到 Slint 属性。
+// - 注册 UI 回调：打开/关闭、发送、清空、保存、RTS/Break、语言、主题。
 // - 将 worker 通过 Event channel 发来的事件，经 `invoke_from_event_loop`
 //   安全地回投到 UI 线程执行，绝不跨线程直接操作 Slint 对象。
+// - 维护接收日志缓冲（带上限裁剪）、字节计数与「待确认发送」队列。
+//
+// 线程模型：
+//   UI 线程：Slint 事件循环 + 回调 + `AppState`（Mutex 保护）
+//   事件泵线程：从 Event channel 取事件，合并后转投 UI 线程
+//   worker / poll：见 `serial::manager`
 // ============================================================================
 
 use std::collections::VecDeque;
@@ -32,14 +39,21 @@ const RX_TRIM_SLACK_BYTES: usize = 256 * 1024;
 /// 避免每个 Received 事件都复制整份日志并触发文本重排。
 const RX_UI_FLUSH_MS: u64 = 33;
 
+// 默认值：与 `ui/i18n.slint`、`ui/material-theme.slint` 的初始值保持一致。
 const DEFAULT_LANG: &str = "zh";
 const DEFAULT_THEME: &str = "citrus-dark";
+/// 允许写入的主题 id；其它值在读写配置时都会被归一化为默认主题。
 const VALID_THEMES: [&str; 3] = ["citrus-dark", "citrus-light", "catppuccin-mocha"];
 
-/// Persisted UI settings. Missing or invalid values fall back to defaults.
+/// 持久化的 UI 设置（`config.toml` 中的内容）。
+///
+/// 只保存界面语言与主题；串口参数不持久化，每次启动从默认值开始。
+/// 缺失或非法的值统一回退到默认值，不向用户报错。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
+    /// 界面语言：`"zh"` 或 `"en"`。
     pub lang: String,
+    /// 主题 id，取值见 [`VALID_THEMES`]。
     pub theme_id: String,
 }
 
@@ -52,6 +66,7 @@ impl Default for AppSettings {
     }
 }
 
+/// 语言归一化：只有显式 `"en"` 保留英文，其余（含空串/未知值）一律回退中文。
 fn normalize_lang(value: &str) -> String {
     match value.trim() {
         "en" => "en".to_string(),
@@ -59,6 +74,7 @@ fn normalize_lang(value: &str) -> String {
     }
 }
 
+/// 主题归一化：必须是 [`VALID_THEMES`] 之一，否则回退默认主题。
 fn normalize_theme(value: &str) -> String {
     let value = value.trim();
     if VALID_THEMES.contains(&value) {
@@ -68,9 +84,14 @@ fn normalize_theme(value: &str) -> String {
     }
 }
 
+/// 解析极简的 `key = value` 配置文本（非完整 TOML）。
+///
+/// 容错策略：忽略空行、`#` 注释、缺少 `=` 的行与未知键；
+/// 值两侧的引号会被去除；键名同时接受 `theme-id` 与 `theme_id`。
 fn parse_settings(text: &str) -> AppSettings {
     let mut settings = AppSettings::default();
     for raw in text.lines() {
+        // 先去掉行内注释，再判断是否为空行或缺少分隔符。
         let line = raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
@@ -78,6 +99,7 @@ fn parse_settings(text: &str) -> AppSettings {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
+        // 允许 `"en"`、`'en'` 或裸值 `en` 三种写法。
         let value = value.trim().trim_matches('"').trim_matches('\'');
         match key.trim() {
             "lang" => settings.lang = normalize_lang(value),
@@ -88,6 +110,7 @@ fn parse_settings(text: &str) -> AppSettings {
     settings
 }
 
+/// 序列化为 `config.toml` 内容；写盘前再次归一化，避免把非法值写出去。
 fn serialize_settings(settings: &AppSettings) -> String {
     format!(
         "lang = \"{}\"\ntheme-id = \"{}\"\n",
@@ -96,6 +119,11 @@ fn serialize_settings(settings: &AppSettings) -> String {
     )
 }
 
+/// 计算配置文件路径：
+/// - Windows：`%APPDATA%\citrus-port\config.toml`（缺失时用 `%USERPROFILE%\AppData\Roaming`）；
+/// - 其它平台：`$XDG_CONFIG_HOME/citrus-port/config.toml`，缺失时用 `~/.config`。
+///
+/// 无法确定基础目录时返回 `None`，调用方据此退化为「不持久化」。
 fn settings_path() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
@@ -110,6 +138,7 @@ fn settings_path() -> Option<PathBuf> {
     Some(base.join("citrus-port").join("config.toml"))
 }
 
+/// 读取配置；任何失败（无路径、读不到、解析为空）都静默回退到默认值。
 fn load_settings() -> AppSettings {
     settings_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -117,6 +146,8 @@ fn load_settings() -> AppSettings {
         .unwrap_or_default()
 }
 
+/// 保存配置；写盘失败（目录不可写、磁盘错误等）被静默忽略，
+/// 因为设置持久化失败不应影响串口主功能。
 fn save_settings(settings: &AppSettings) {
     let Some(path) = settings_path() else {
         return;
@@ -127,6 +158,10 @@ fn save_settings(settings: &AppSettings) {
     let _ = std::fs::write(path, serialize_settings(settings));
 }
 
+/// 后端写入接收区的固定文案（按语言预先挑选）。
+///
+/// 这些字符串不属于 `ui/i18n.slint`，因为它们由 Rust 生成并直接拼进日志，
+/// 而不是作为 Slint 属性渲染。
 struct BackendText {
     error_prefix: &'static str,
     notice_prefix: &'static str,
@@ -139,6 +174,7 @@ struct BackendText {
     backend_start_failed_prefix: &'static str,
 }
 
+/// 按语言返回一整套后端文案；未知语言一律返回中文。
 fn backend_text(lang: &str) -> BackendText {
     if lang == "en" {
         BackendText {
@@ -168,22 +204,29 @@ fn backend_text(lang: &str) -> BackendText {
 }
 
 /// 应用层维护的接收文本缓冲，带上限裁剪。
+///
+/// 缓冲里同时包含接收数据、时间戳、RX/TX 标记与提示信息，
+/// 它就是 UI 上「接收区」的完整内容。
 struct RxBuffer {
+    /// 已解码的展示文本。
     text: String,
 }
 
 impl RxBuffer {
+    /// 创建空缓冲。
     fn new() -> Self {
         Self {
             text: String::new(),
         }
     }
 
+    /// 追加一段文本（不换行）并按上限裁剪。
     fn append(&mut self, s: &str) {
         self.text.push_str(s);
         self.trim_to_max();
     }
 
+    /// 追加一整行：若当前未以换行结尾会先补一个 `\n`，末尾总是带换行。
     fn append_line(&mut self, line: &str) {
         if !self.text.is_empty() && !self.text.ends_with('\n') {
             self.text.push('\n');
@@ -193,6 +236,7 @@ impl RxBuffer {
         self.trim_to_max();
     }
 
+    /// 清空全部内容（「清空接收区」按钮）。
     fn clear(&mut self) {
         self.text.clear();
     }
@@ -237,6 +281,7 @@ struct AppState {
 }
 
 impl AppState {
+    /// 创建初始状态：UTF-8 解码器、空缓冲、零计数。
     fn new() -> Self {
         Self {
             decoder: ReceiveDecoder::new(Encoding::Utf8),
@@ -304,9 +349,13 @@ impl AppState {
 /// 与按钮点击路径保持完全一致。
 #[derive(Debug, Clone)]
 pub struct SendRequest {
+    /// 用户输入的原始文本：文本模式下直接编码，HEX 模式下按十六进制解析。
     pub text: String,
+    /// 是否为 HEX 发送模式（与文本模式互斥）。
     pub hex: bool,
+    /// 文本模式使用的编码；HEX 模式忽略此字段。
     pub encoding: Encoding,
+    /// 行尾选项的字面量形式（见 [`SendRequest::new`]）。
     pub newline: String,
 }
 
@@ -327,6 +376,7 @@ impl SendRequest {
         }
     }
 
+    /// 从当前 UI 状态快照构造请求（发送按钮与回车键共用）。
     fn from_ui(ui: &MainWindow) -> Self {
         Self {
             text: ui.get_tx_content().to_string(),
@@ -348,6 +398,9 @@ impl SendRequest {
     }
 
     /// 发送成功后用于日志显示的文本。
+    ///
+    /// - HEX 模式：显示包含换行的实际字节（大写、空格分隔）；
+    /// - 文本模式：显示用户原始输入，而不是把 GBK 字节重新解码（可能乱码）。
     pub fn display(&self, data: &[u8]) -> String {
         if self.hex {
             crate::serial::format::hex_string(data)
@@ -357,9 +410,14 @@ impl SendRequest {
     }
 }
 
+/// 应用入口命名空间：只承载启动流程，本身不保存状态。
 pub struct App;
 
 impl App {
+    /// 加载持久化设置 → 初始化回调与后端 → 进入 Slint 事件循环。
+    ///
+    /// 该函数在窗口关闭前不会返回；串口 worker 的生命周期由
+    /// [`SerialManager`] 的 `Drop` 负责回收。
     pub fn run(ui: MainWindow) -> Result<(), Box<dyn std::error::Error>> {
         let settings = load_settings();
         ui.set_lang(settings.lang.as_str().into());
@@ -432,6 +490,11 @@ impl AppContext {
     }
 }
 
+/// 注册全部 UI 回调。
+///
+/// 每个闭包都通过 `Weak<MainWindow>` 弱引用访问窗口：窗口销毁后回调
+/// 只会提前返回，不会阻止 Slint 组件析构。共享状态使用 `Arc<Mutex<_>>`，
+/// 因为闭包需要满足 `Send + 'static`；实际访问都发生在 UI 线程。
 fn setup_callbacks(ui: &MainWindow, manager: Rc<SerialManager>, state: Arc<Mutex<AppState>>) {
     let ui_handle = ui.as_weak();
 
@@ -796,6 +859,7 @@ fn append_tx(ui: &MainWindow, st: &mut AppState, content: &str) {
     ui.set_tx_byte_count(st.tx_bytes as i32);
 }
 
+/// 把后端枚举结果转换为 Slint 模型并更新端口下拉框。
 fn apply_ports(ui: &MainWindow, ports: &[PortInfo]) {
     // 显示名与实际路径分离：列表里展示 `display`，选中后把 `name` 写回输入框。
     // 手填的路径不会被枚举列表覆盖，直接交给后端打开。
@@ -810,5 +874,6 @@ fn apply_ports(ui: &MainWindow, ports: &[PortInfo]) {
     ui.set_available_ports(model.into());
 }
 
+// 私有状态与发送路径的单元测试（见 `src/app/tests.rs`）。
 #[cfg(test)]
 mod tests;

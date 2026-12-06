@@ -28,6 +28,8 @@ pub enum SerialError {
     Port(serialport::Error),
 }
 
+/// `Display` 输出中文可读文本，供日志或中文界面直接使用；
+/// 需要按语言切换时请用 [`SerialError::localized`]。
 impl fmt::Display for SerialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -47,6 +49,9 @@ impl fmt::Display for SerialError {
 
 impl SerialError {
     /// 按 UI 语言返回可读文本；未知语言回退到中文。
+    ///
+    /// 注意：`Port` 变体内的 `serialport::Error` 描述由底层库决定，
+    /// 英文分支只能本地化外层前缀，底层文本仍可能是系统语言。
     pub fn localized(&self, lang: &str) -> String {
         if lang != "en" {
             return self.to_string();
@@ -68,6 +73,8 @@ impl SerialError {
 
 impl std::error::Error for SerialError {}
 
+/// 让 `?` 运算符可以把 `serialport` 的底层错误自动收敛为 [`SerialError::Port`]，
+/// 避免每个调用点手写 `map_err`。
 impl From<serialport::Error> for SerialError {
     fn from(e: serialport::Error) -> Self {
         SerialError::Port(e)

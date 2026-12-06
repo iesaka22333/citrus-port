@@ -11,10 +11,15 @@
 use crate::serial::error::SerialError;
 
 /// 后端核心编码枚举，与 UI 显示文案解耦。
+///
+/// `Copy` 便于在事件闭包中随意传递；`PartialEq` 用于解码器检测编码切换。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
+    /// UTF-8：Rust 字符串原生编码。
     Utf8,
+    /// GBK：中文 Windows 设备常见的双字节编码。
     Gbk,
+    /// ASCII：仅支持 0x00~0x7F，越界字符报错。
     Ascii,
 }
 

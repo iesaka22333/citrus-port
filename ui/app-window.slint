@@ -1,3 +1,22 @@
+// ============================================================================
+// CitrusPort 主窗口
+//
+// 结构：
+//   左侧导航栏（80px） + 右侧内容区。内容区由 `active_tab` 切换：
+//     0 —— 串口收发主页（串口设置 / 接收 / 操作 / 发送）
+//     1 —— 波形分析（占位页）
+//     2 —— 协议解析（占位页）
+//     3 —— 设置页（语言 + 主题）
+//
+// 与 Rust 端（src/app.rs）的契约：
+//   - 所有以 `in-out property` 暴露的字段都是双向绑定：Rust 读改写后，
+//     Slint 自动刷新；用户在界面上修改（如选择波特率、编辑端口号）也会
+//     直接写回同一属性，由 Rust 在打开串口时读取；
+//   - `callback` 是界面到 Rust 的单向通知，Rust 端通过
+//     `MainWindow::on_*` 注册处理器；
+//   - 界面本身不做任何串口 I/O，也不保存日志，只负责展示与收集输入。
+// ============================================================================
+
 import { MaterialTheme } from "material-theme.slint";
 import { I18n } from "i18n.slint";
 import { ScrollView } from "std-widgets.slint";
@@ -25,6 +44,7 @@ import {
 export component MainWindow inherits Window {
     title: "CitrusPort";
 
+    // 默认窗口尺寸与最小尺寸：低于 900x600 时布局会被挤压变形。
     preferred-width: 1100px;
     preferred-height: 720px;
     min-width: 900px;
@@ -38,13 +58,21 @@ export component MainWindow inherits Window {
     // State
     // ========================================================================
 
+    // 当前选中的页面（导航栏索引），默认停在串口主页。
     in-out property <int> active_tab: 0;
+    // 串口连接状态：由 Rust 端在收到 Connected/Disconnected 事件后更新。
+    // `is_connecting` 为 true 时表示「打开中」，此时禁用重复打开与参数编辑。
     in-out property <bool> is_connected: false;
     in-out property <bool> is_connecting: false;
+    // 界面语言与主题 id：仅影响 Slint 属性，不触碰串口后端。
     in-out property <string> lang: "zh";
     in-out property <string> theme_id: "citrus-dark";
 
+    // 自动发现的端口列表（Rust 端约每 3 秒刷新一次），只读。
     in property <[PortOption]> available_ports: [];
+    // 串口参数：双向绑定，用户在下拉框/输入框中的选择会直接落在这里，
+    // Rust 端在「打开串口」时读取这些值构造 SerialConfig。
+    // 端口为空字符串时，按用户手填的路径原样传给后端。
     in-out property <string> current_port: "";
     in-out property <string> current_baud_rate: "115200";
     in-out property <string> current_encoding: "UTF-8";
@@ -53,22 +81,29 @@ export component MainWindow inherits Window {
     in-out property <string> current_stop_bits: "1";
     in-out property <string> current_flow_control: "None";
 
+    // 收发内容与累计字节数。`rx_content` 是由 Rust 端按 30Hz 左右合并
+    // 刷新后的日志文本；`tx_content` 是用户正在编辑的待发送文本。
     in-out property <string> rx_content: I18n.welcome;
     in-out property <string> tx_content: "";
     in-out property <int> rx_byte_count: 0;
     in-out property <int> tx_byte_count: 0;
 
+    // 流控信号状态：CTS 由后端轮询后只读展示；RTS / Break 由用户手动切换。
     in-out property <bool> cts_enabled: false;
     in-out property <bool> rts_enabled: false;
     in-out property <bool> break_enabled: false;
 
+    // 显示与发送选项，直接映射到 Rust 端的显示/编码逻辑。
     in-out property <bool> hex_display: false;
     in-out property <bool> show_timestamp: true;
     in-out property <bool> auto_scroll: true;
     in-out property <bool> hex_send: false;
 
+    // 发送行尾：使用字面量 "\\r\\n" 等形式，由 Rust 端转换为真实控制字符；
+    // "NONE" 表示不追加任何行尾。
     in-out property <string> current_newline: "\\r\\n";
 
+    // 初始化时把窗口状态同步给全局词典与主题；之后的变更由下方 changed 处理。
     init => {
         I18n.lang = root.lang;
         MaterialTheme.theme-id = root.theme_id;
@@ -87,12 +122,18 @@ export component MainWindow inherits Window {
     // Callbacks
     // ========================================================================
 
+    // 打开/关闭串口：同一个回调承载两个方向，Rust 端依据 is_connected 判断。
     callback toggle_port_clicked();
+    // 发送当前 tx_content（含 HEX/编码/行尾处理都由 Rust 端完成）。
     callback send_clicked();
+    // 清空接收区日志与字节计数。
     callback clear_rx_clicked();
+    // 将当前接收区内容保存到文件（文件对话框在 Rust 端弹出）。
     callback save_rx_clicked();
+    // 手动切换 RTS / Break 信号，参数为目标状态。
     callback set_rts_clicked(bool);
     callback set_break_clicked(bool);
+    // 语言/主题变更通知：界面已先行更新属性，Rust 端负责持久化到配置文件。
     callback language_changed(string);
     callback theme_changed(string);
 
@@ -108,6 +149,9 @@ export component MainWindow inherits Window {
 
         // ====================================================================
         // Navigation Rail
+        //
+        // 固定 80px 宽的 Material 导航栏：顶部品牌标识，中间三个功能入口，
+        // 底部留白后用 `vertical-stretch` 把「设置」压到最下方。
         // ====================================================================
 
         Rectangle {
@@ -126,6 +170,8 @@ export component MainWindow inherits Window {
 
                 // ============================================================
                 // Logo
+                //
+                // 纯视觉的品牌方块（"CP" 缩写），不参与任何交互。
                 // ============================================================
 
                 Rectangle {
@@ -165,6 +211,9 @@ export component MainWindow inherits Window {
 
                 // ============================================================
                 // Navigation
+                //
+                // 三个功能入口；点击只修改 active_tab，不触发任何串口操作，
+                // 因此切换页面期间接收缓冲区会继续在后台累积。
                 // ============================================================
 
                 VerticalLayout {
@@ -220,6 +269,8 @@ export component MainWindow inherits Window {
 
                 // ============================================================
                 // Bottom Spacer + Settings
+                //
+                // 弹性占位把「设置」推到底部，与上方功能入口拉开视觉层级。
                 // ============================================================
 
                 Rectangle {
@@ -255,6 +306,9 @@ export component MainWindow inherits Window {
 
             // =================================================================
             // Top App Bar
+            //
+            // 左侧：应用名 + 一行连接状态描述（颜色随状态变化）；
+            // 右侧：状态指示灯 + 简短状态标签（连接中 / 已连接 / 未连接）。
             // =================================================================
 
             Rectangle {
@@ -321,6 +375,9 @@ export component MainWindow inherits Window {
 
                     // ---------------------------------------------------------
                     // Connection Indicator
+                    //
+                    // 10px 圆点：连接中为主色容器色，已连接为 success 绿，
+                    // 未连接为中性描边色。
                     // ---------------------------------------------------------
 
                     VerticalLayout {
@@ -410,7 +467,12 @@ export component MainWindow inherits Window {
 
 
                                 // =================================================
-                                // Baud Rate
+                                // Port and Baud Rate
+                                //
+                                // 端口字段支持两种输入方式：
+                                //   1. 从自动发现的列表中选择（写回设备路径）；
+                                //   2. 直接手动输入路径（原样传给后端）；
+                                // 连接中/已连接时禁用编辑，回车相当于点击打开串口。
                                 // =================================================
 
                                 VerticalLayout {
@@ -511,9 +573,7 @@ export component MainWindow inherits Window {
                                         options: [
                                             "None",
                                             "Even",
-                                            "Odd",
-                                            "Mark",
-                                            "Space"
+                                            "Odd"
                                         ];
 
                                         placeholder: I18n.placeholder_parity;
@@ -541,7 +601,6 @@ export component MainWindow inherits Window {
 
                                         options: [
                                             "1",
-                                            "1.5",
                                             "2"
                                         ];
 
@@ -581,6 +640,9 @@ export component MainWindow inherits Window {
 
                                 // =================================================
                                 // Flow Control Signals
+                                //
+                                // CTS 是输入信号，由后端周期读取，这里仅作状态展示，
+                                // 因此始终禁用交互；RTS 与 Break 需要连接后才能手动切换。
                                 // =================================================
 
                                 VerticalLayout {
@@ -642,6 +704,9 @@ export component MainWindow inherits Window {
 
                         // -----------------------------------------------------
                         // Bottom Action
+                        //
+                        // 主操作按钮：未连接显示「打开串口」，已连接显示「关闭串口」，
+                        // 打开过程中显示「正在打开…」并禁用，防止重复点击。
                         // -----------------------------------------------------
 
                         Rectangle {
@@ -694,6 +759,10 @@ export component MainWindow inherits Window {
 
                         // -----------------------------------------------------
                         // Receive Toolbar
+                        //
+                        // 三个显示开关 + 编码选择 + 右侧实时字节计数。
+                        // 这些开关只影响渲染方式，不会丢弃已接收的数据：
+                        // HEX 显示、时间戳由 Rust 端在生成展示文本时处理。
                         // -----------------------------------------------------
 
                         HorizontalLayout {
@@ -769,6 +838,9 @@ export component MainWindow inherits Window {
 
                         // -----------------------------------------------------
                         // Receive Text Area
+                        //
+                        // 只读视图，支持选中复制；auto_scroll 与工具栏开关绑定。
+                        // 文本本身由 Rust 端合并刷新，界面侧不做拼接。
                         // -----------------------------------------------------
 
                         MaterialReceiveView {
@@ -785,6 +857,8 @@ export component MainWindow inherits Window {
 
             // =================================================================
             // Bottom Workspace
+            //
+            // 固定 176px 高：左侧操作按钮组，右侧发送输入区。
             // =================================================================
 
             HorizontalLayout {
@@ -794,6 +868,9 @@ export component MainWindow inherits Window {
 
                 // =============================================================
                 // Operations
+                //
+                // 清空/保存接收区。两者都通过回调交给 Rust 处理，
+                // 界面不直接接触文件系统。
                 // =============================================================
 
                 MaterialCard {
@@ -854,6 +931,9 @@ export component MainWindow inherits Window {
 
                         // -----------------------------------------------------
                         // Send Toolbar
+                        //
+                        // HEX 发送开关 + 行尾选择。行尾以字面量形式保存
+                        // （"\\r\\n" 等），由 Rust 端转换后再追加到数据末尾。
                         // -----------------------------------------------------
 
                         HorizontalLayout {
@@ -912,6 +992,9 @@ export component MainWindow inherits Window {
 
                         // -----------------------------------------------------
                         // Send Input
+                        //
+                        // 输入框回车与「发送」按钮走同一个回调；未连接时按钮禁用，
+                        // 但输入框仍可编辑，方便先准备内容再连接发送。
                         // -----------------------------------------------------
 
                         HorizontalLayout {
@@ -951,6 +1034,9 @@ export component MainWindow inherits Window {
 
         // ====================================================================
         // Waveform / Protocol
+        //
+        // 两个功能目前都是占位页：只显示标题与「开发中」提示，
+        // 不创建任何后台任务，也不影响串口收发。
         // ====================================================================
 
         if root.active_tab == 1 || root.active_tab == 2 : MaterialCard {
@@ -997,6 +1083,10 @@ export component MainWindow inherits Window {
 
         // ====================================================================
         // Settings
+        //
+        // 语言与外观设置。选择卡片点击后先更新本地属性（界面立即生效），
+        // 再通过 language_changed / theme_changed 通知 Rust 端持久化；
+        // 整个过程不会重建串口连接，也不会清空收发缓冲区。
         // ====================================================================
 
         if root.active_tab == 3 : VerticalLayout {
@@ -1040,6 +1130,9 @@ export component MainWindow inherits Window {
 
             // ----------------------------------------------------------------
             // Language
+            //
+            // 两张单选卡片：选中状态由 root.lang 驱动，点击时同时更新
+            // 界面属性并通知 Rust 持久化。
             // ----------------------------------------------------------------
 
             MaterialCard {
@@ -1091,6 +1184,9 @@ export component MainWindow inherits Window {
 
             // ----------------------------------------------------------------
             // Theme
+            //
+            // 三套 Material 3 配色，卡片左侧圆点展示该主题的代表色；
+            // 选中后 MaterialTheme.theme-id 变化，所有令牌颜色自动过渡。
             // ----------------------------------------------------------------
 
             MaterialCard {

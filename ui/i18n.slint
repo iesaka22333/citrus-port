@@ -1,22 +1,38 @@
 // ============================================================================
 // CitrusPort 全局双语词典
 //
-// `lang` 只接受 "zh" 或 "en"；所有界面文案都从这里读取，切换语言时
-// 由 Slint 绑定系统在同一帧内完成更新。
+// 设计：
+//   - `lang` 只接受 "zh" 或 "en"，其余取值都会按 "zh" 处理（见 `is_zh`）；
+//   - 每条文案都是由 `lang` 计算出的 out property，切换语言时由 Slint
+//     绑定系统在同一帧内完成更新，无需重建界面，也不会打断串口收发；
+//   - 界面中所有可见文本都必须在这里定义，禁止在组件里硬编码，
+//     否则切换语言后会残留旧语言文案。
+//
+// 命名约定：
+//   nav_*            导航栏条目
+//   status_*         页面顶部的完整连接状态描述
+//   indicator_*      右上角指示灯旁的简短状态
+//   placeholder_*    输入控件占位提示
+//   *_title / *_hint 设置页分组标题与说明
+//   *_desc           选项卡片副标题
 // ============================================================================
 
 export global I18n {
+    // 当前界面语言，由 MainWindow 的 `lang` 同步写入。
     in-out property <string> lang: "zh";
+    // 便捷判定：只要不是显式英文就按中文渲染，保证非法值有安全回退。
     out property <bool> is_zh: lang != "en";
 
     // ------------------------------------------------------------------------
     // Navigation and status
     // ------------------------------------------------------------------------
+    // 左侧导航栏条目名称。
     out property <string> nav_serial: is_zh ? "串口" : "Serial";
     out property <string> nav_waveform: is_zh ? "波形" : "Waveform";
     out property <string> nav_protocol: is_zh ? "协议" : "Protocol";
     out property <string> nav_settings: is_zh ? "设置" : "Settings";
 
+    // 顶部标题下方的完整状态句子，以及右上角指示灯旁的短标签。
     out property <string> status_connecting: is_zh ? "正在打开串口…" : "Opening serial port…";
     out property <string> status_connected: is_zh ? "串口已连接" : "Serial port connected";
     out property <string> status_disconnected: is_zh ? "未连接设备" : "No device connected";
@@ -28,6 +44,7 @@ export global I18n {
     // ------------------------------------------------------------------------
     // Serial settings
     // ------------------------------------------------------------------------
+    // 串口参数区的字段标签、占位提示，以及打开/关闭按钮文案。
     out property <string> serial_settings: is_zh ? "串口设置" : "Serial settings";
     out property <string> port: is_zh ? "端口" : "Port";
     out property <string> baud_rate: is_zh ? "波特率" : "Baud rate";
@@ -60,6 +77,8 @@ export global I18n {
     // ------------------------------------------------------------------------
     // Receive and transmit
     // ------------------------------------------------------------------------
+    // 接收/发送面板的标题、工具栏开关与按钮文案。
+    // rx_short / tx_short 只用于字节计数展示，两种语言都保持缩写。
     out property <string> receive_data: is_zh ? "接收数据" : "Receive";
     out property <string> actions: is_zh ? "操作" : "Actions";
     out property <string> transmit: is_zh ? "数据发送" : "Transmit";
@@ -77,6 +96,7 @@ export global I18n {
     // ------------------------------------------------------------------------
     // Placeholder pages
     // ------------------------------------------------------------------------
+    // 波形 / 协议解析目前是占位页，只显示标题与「开发中」提示。
     out property <string> waveform_analysis: is_zh ? "波形分析" : "Waveform analysis";
     out property <string> protocol_analysis: is_zh ? "协议解析" : "Protocol analysis";
     out property <string> feature_in_development: is_zh ? "该功能正在开发中" : "This feature is under development";
@@ -84,6 +104,8 @@ export global I18n {
     // ------------------------------------------------------------------------
     // Settings
     // ------------------------------------------------------------------------
+    // 设置页：语言与主题选择。`language_zh` / `language_en` 用各自语言的
+    // 原生写法，不随界面语言变化；只有它们的说明文字跟随 `is_zh`。
     out property <string> settings_title: is_zh ? "设置" : "Settings";
     out property <string> settings_subtitle: is_zh ? "界面语言与外观" : "Language and appearance";
 

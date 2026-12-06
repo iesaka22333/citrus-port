@@ -12,8 +12,13 @@
 use crate::serial::encoder::Encoding;
 
 /// 有生命周期的流式解码状态。
+///
+/// 每个串口连接应复用一个实例（通常放在 `AppState` 中），
+/// 这样跨 `read()` chunk 的多字节字符才能被正确拼接。
 pub struct ReceiveDecoder {
+    /// 当前生效的编码；切换时用于检测变化并重建 decoder。
     encoding: Encoding,
+    /// encoding_rs 的流式解码器，会缓存未完成的字节序列。
     decoder: encoding_rs::Decoder,
 }
 
